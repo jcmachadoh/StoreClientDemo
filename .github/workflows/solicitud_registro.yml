@@ -1,0 +1,76 @@
+name: "🔐 Flujo de Registro: Generar PIN de Verificación"
+
+on:
+  repository_dispatch:
+    types: [solicitud_registro]
+
+permissions:
+  contents: write # Permiso crucial para que el bot pueda escribir y subir el JSON
+
+jobs:
+  procesar_registro:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 📥 Clonar Repositorio
+        uses: actions/checkout@v4
+
+      - name: 🧠 Generar PIN y Calcular Expiración (10 Minutos)
+        id: generator
+        run: |
+          # Generar número aleatorio de 6 dígitos
+          PIN=$((100000 + RANDOM % 900000))
+          
+          # Calcular tiempo de expiración ISO 8601 (Ubuntu date)
+          EXP_TIME=$(date -u -d "+10 minutes" +"%Y-%m-%dT%H:%M:%SZ")
+          
+          echo "pin_generado=$PIN" >> $GITHUB_OUTPUT
+          echo "expiracion=$EXP_TIME" >> $GITHUB_OUTPUT
+
+      - name: 📝 Crear Archivo de Solicitud Pendiente
+        run: |
+          mkdir -p clientes/pendientes
+          
+          # Construimos el JSON con los datos del payload del cliente y el PIN de fondo
+          cat <<EOF > clientes/pendientes/${{ github.event.client_payload.telefono }}.json
+          {
+            "nombre": "${{ github.event.client_payload.nombre }}",
+            "telefono": "${{ github.event.client_payload.telefono }}",
+            "correo": "${{ github.event.client_payload.correo }}",
+            "hash_password": "${{ github.event.client_payload.hash_password }}",
+            "pin": "${{ steps.generator.outputs.pin_generado }}",
+            "expira": "${{ steps.generator.outputs.expiracion }}"
+          }
+          EOF
+
+      - name: 🚀 Commit y Push del JSON a la Rama Principal
+        run: |
+          git config --global user.name "MultiStore Bot"
+          git config --global user.email "bot@multistore-ecosystem.io"
+          git add clientes/pendientes/${{ github.event.client_payload.telefono }}.json
+          git commit -m "🔐 Seguridad: Generado PIN temporal para el cliente +${{ github.event.client_payload.telefono }}"
+          git push
+
+      - name: 📧 Enviar Correo Electrónico con el PIN
+        uses: dawidd6/action-send-mail@v3
+        with:
+          # Configuración del servidor de salida de correos (Se configura en Repository Secrets)
+          server_address: ${{ secrets.SMTP_SERVER }} # Ej: smtp.gmail.com
+          server_port: 465
+          username: ${{ secrets.SMTP_USER }}
+          password: ${{ secrets.SMTP_PASS }}
+          
+          subject: "🔑 Tu código de verificación de MultiStore: ${{ steps.generator.outputs.pin_generado }}"
+          to: ${{ github.event.client_payload.correo }}
+          from: "Verificación MultiStore <${{ secrets.SMTP_USER }}>"
+          secure: true
+          html_body: |
+            <div style="font-family: sans-serif; padding: 20px; max-width: 600px; margin: auto; border: 1px solid #eee; border-radius: 10px;">
+              <h2 style="color: #2563eb; text-align: center;">¡Hola, ${{ github.event.client_payload.nombre }}!</h2>
+              <p style="font-size: 16px; color: #333; text-align: center;">Estás a un paso de activar tu cuenta de cliente en nuestra aplicación.</p>
+              <div style="background-color: #f3f4f6; padding: 15px; border-radius: 8px; text-align: center; margin: 20px 0;">
+                <span style="font-size: 32px; font-weight: bold; letter-spacing: 5px; color: #111827;">${{ steps.generator.outputs.pin_generado }}</span>
+              </div>
+              <p style="font-size: 13px; color: #ef4444; text-align: center; font-weight: bold;">⚠️ Este código es válido únicamente por 10 minutos.</p>
+              <hr style="border: 0; border-top: 1px solid #eee; margin: 20px 0;" />
+              <p style="font-size: 12px; color: #9ca3af; text-align: center;">Si tú no solicitaste este registro, puedes ignorar este correo con total seguridad.</p>
+            </div>
